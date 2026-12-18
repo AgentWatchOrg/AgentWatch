@@ -10,7 +10,7 @@ from telemetry_fixture_paths import TETRAGON_RAW_FIXTURE_DIRECTORY, load_json_ob
 from agent_watch.api.forwarder.assign_event_identities import EventIdentityAssigner
 from agent_watch.api.forwarder.event_buffer import InMemoryEventBuffer
 from agent_watch.api.github_client import JsonObject
-from agent_watch.api.ingestion.event_store import InMemoryEventStore
+from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.rest_api.application import application
 from agent_watch.rest_api.routers.ingestion_router import get_ingestion_event_store
 from agent_watch.rest_api.settings import INGESTION_API_KEY_ENVIRONMENT_VARIABLE
@@ -48,7 +48,7 @@ def sender_rejecting_event_c() -> RecordingEventBatchSender:
 
 @pytest.fixture
 def ingestion_application(
-        monkeypatch: pytest.MonkeyPatch, event_store: InMemoryEventStore) -> Iterator[IngestionApplicationUnderTest]:
+        monkeypatch: pytest.MonkeyPatch, event_store: SqliteEventStore) -> Iterator[IngestionApplicationUnderTest]:
     monkeypatch.setenv(INGESTION_API_KEY_ENVIRONMENT_VARIABLE, TEST_INGESTION_API_KEY)
     application.dependency_overrides[get_ingestion_event_store] = lambda: event_store
     application_urlopen: IngestionApplicationUrlopen = IngestionApplicationUrlopen(TestClient(application))

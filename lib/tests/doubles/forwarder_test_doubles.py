@@ -12,7 +12,7 @@ from httpx2 import Response
 
 from agent_watch.api.forwarder.models import ForwardingResult, IngestionRequestError
 from agent_watch.api.github_client import JsonObject
-from agent_watch.api.ingestion.event_store import InMemoryEventStore
+from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.api.ingestion.models import IngestionBatchResult, RejectedEvent
 
 FAKE_SECRET_VALUES: list[str] = [
@@ -58,7 +58,7 @@ class BodyThatBreaksWhileRead(io.BytesIO):
 class IngestionApplicationUnderTest:
     url: str
     api_key: str
-    event_store: InMemoryEventStore
+    event_store: SqliteEventStore
     urlopen: IngestionApplicationUrlopen = field(repr=False)
 
 

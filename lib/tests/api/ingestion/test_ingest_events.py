@@ -4,7 +4,7 @@ from threading import Barrier, BrokenBarrierError, Lock, Thread
 import pytest
 
 from agent_watch.api.github_client import JsonObject
-from agent_watch.api.ingestion.event_store import InMemoryEventStore
+from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.api.ingestion.ingest_events import (
     apply_event_batch_ingestion, extract_event_id, ingest_event_batch, plan_event_batch_ingestion)
 from agent_watch.api.ingestion.models import IngestionBatchResult, PlannedIngestion
@@ -26,7 +26,7 @@ def wait_for_a_second_concurrent_caller(rendezvous: Barrier) -> None:
 # it, instead of leaving that outcome to how CPython happens to schedule two fast threads.
 @dataclass
 class RendezvousingEventStore:
-    inner_event_store: InMemoryEventStore
+    inner_event_store: SqliteEventStore
     contains_rendezvous: Barrier
     add_rendezvous: Barrier
     lock: Lock = field(init=False)
@@ -65,7 +65,7 @@ def test_extract_event_id_returns_none_for_an_unextractable_event(raw_event: obj
 
 
 def test_plan_event_batch_ingestion_accepts_valid_events(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject, valid_file_access_event: JsonObject) -> None:
     planned_ingestion: PlannedIngestion = plan_event_batch_ingestion(
         [valid_process_exec_event, valid_file_access_event], telemetry_schema_validator, event_store)
@@ -77,7 +77,7 @@ def test_plan_event_batch_ingestion_accepts_valid_events(
 
 
 def test_plan_event_batch_ingestion_rejects_a_malformed_event_with_a_reason(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         invalid_missing_event_id_event: JsonObject) -> None:
     planned_ingestion: PlannedIngestion = plan_event_batch_ingestion(
         [invalid_missing_event_id_event], telemetry_schema_validator, event_store)
@@ -88,7 +88,7 @@ def test_plan_event_batch_ingestion_rejects_a_malformed_event_with_a_reason(
 
 
 def test_plan_event_batch_ingestion_rejects_one_event_without_affecting_the_others(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         invalid_missing_event_id_event: JsonObject, valid_process_exec_event: JsonObject) -> None:
     planned_ingestion: PlannedIngestion = plan_event_batch_ingestion(
         [invalid_missing_event_id_event, valid_process_exec_event], telemetry_schema_validator, event_store)
@@ -98,7 +98,7 @@ def test_plan_event_batch_ingestion_rejects_one_event_without_affecting_the_othe
 
 
 def test_plan_event_batch_ingestion_reports_an_event_already_in_the_store_as_duplicate(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject) -> None:
     event_store.add_events([(valid_process_exec_event["event_id"], valid_process_exec_event)])
 
@@ -111,7 +111,7 @@ def test_plan_event_batch_ingestion_reports_an_event_already_in_the_store_as_dup
 
 
 def test_plan_event_batch_ingestion_reports_a_repeated_event_in_the_same_batch_as_duplicate(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject) -> None:
     planned_ingestion: PlannedIngestion = plan_event_batch_ingestion(
         [valid_process_exec_event, valid_process_exec_event], telemetry_schema_validator, event_store)
@@ -121,7 +121,7 @@ def test_plan_event_batch_ingestion_reports_a_repeated_event_in_the_same_batch_a
 
 
 def test_apply_event_batch_ingestion_adds_only_the_accepted_events_to_the_store(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject, invalid_missing_event_id_event: JsonObject) -> None:
     planned_ingestion: PlannedIngestion = plan_event_batch_ingestion(
         [valid_process_exec_event, invalid_missing_event_id_event], telemetry_schema_validator, event_store)
@@ -132,7 +132,7 @@ def test_apply_event_batch_ingestion_adds_only_the_accepted_events_to_the_store(
 
 
 def test_ingest_event_batch_returns_counts_for_each_outcome(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject, invalid_missing_event_id_event: JsonObject) -> None:
     event_store.add_events([(valid_process_exec_event["event_id"], valid_process_exec_event)])
 
@@ -145,7 +145,7 @@ def test_ingest_event_batch_returns_counts_for_each_outcome(
 
 
 def test_ingest_event_batch_makes_newly_accepted_events_available_for_export(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject) -> None:
     ingest_event_batch([valid_process_exec_event], telemetry_schema_validator, event_store)
 
@@ -153,7 +153,7 @@ def test_ingest_event_batch_makes_newly_accepted_events_available_for_export(
 
 
 def test_ingest_event_batch_exports_a_concurrently_replayed_event_exactly_once(
-        telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
+        telemetry_schema_validator: SchemaValidator, event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject) -> None:
     rendezvousing_event_store: RendezvousingEventStore = RendezvousingEventStore(event_store, Barrier(2), Barrier(2))
     results: list[IngestionBatchResult] = []
