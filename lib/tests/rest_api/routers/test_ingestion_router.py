@@ -1,6 +1,7 @@
 import logging
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Iterator
 
 import pytest
@@ -8,6 +9,7 @@ from doubles.splunk_export_test_doubles import TEST_HEC_TOKEN, RecordingHecEvent
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from httpx2 import Response
+
 from agent_watch.api.github_client import JsonObject
 from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.api.ingestion.models import MAXIMUM_EVENTS_PER_INGESTION_BATCH
@@ -15,9 +17,11 @@ from agent_watch.api.splunk_export.export_events import MAXIMUM_EVENTS_PER_EXPOR
 from agent_watch.api.splunk_export.models import SplunkHecSettings
 from agent_watch.rest_api.application import application
 from agent_watch.rest_api.routers.ingestion_router import (
-    build_splunk_exporter, get_ingestion_event_store, get_splunk_exporter, get_splunk_hec_settings,
-    require_ingestion_api_key)
-from agent_watch.rest_api.settings import INGESTION_API_KEY_ENVIRONMENT_VARIABLE, SPLUNK_HEC_URL_ENVIRONMENT_VARIABLE
+    build_event_store, build_splunk_exporter, get_event_database_path, get_ingestion_event_store, get_splunk_exporter,
+    get_splunk_hec_settings, require_ingestion_api_key)
+from agent_watch.rest_api.settings import (
+    EVENT_DATABASE_PATH_ENVIRONMENT_VARIABLE, INGESTION_API_KEY_ENVIRONMENT_VARIABLE,
+    SPLUNK_HEC_URL_ENVIRONMENT_VARIABLE)
 
 API_KEY_HEADER_NAME: str = "X-Api-Key"
 CONFIGURED_API_KEY: str = "test-ingestion-key"
@@ -44,6 +48,21 @@ def isolated_event_store(event_store: SqliteEventStore) -> Iterator[SqliteEventS
     application.dependency_overrides[get_ingestion_event_store] = lambda: event_store
     yield event_store
     del application.dependency_overrides[get_ingestion_event_store]
+
+
+@pytest.fixture
+def event_database_path(tmp_path: Path) -> Iterator[str]:
+    database_path: str = str(tmp_path / "events.sqlite3")
+    yield database_path
+    build_event_store(database_path).close()
+    build_event_store.cache_clear()
+
+
+@pytest.fixture
+def configured_event_database_path(monkeypatch: pytest.MonkeyPatch, event_database_path: str) -> str:
+    monkeypatch.setenv(EVENT_DATABASE_PATH_ENVIRONMENT_VARIABLE, event_database_path)
+    monkeypatch.delenv(SPLUNK_HEC_URL_ENVIRONMENT_VARIABLE, raising=False)
+    return event_database_path
 
 
 def test_post_events_rejects_a_request_when_no_api_key_is_configured(
@@ -258,6 +277,29 @@ def test_get_splunk_exporter_builds_an_exporter_only_when_splunk_is_configured(
 
 def test_build_splunk_exporter_reuses_one_exporter_per_configuration(splunk_hec_settings: SplunkHecSettings) -> None:
     assert build_splunk_exporter(splunk_hec_settings) is build_splunk_exporter(splunk_hec_settings)
+
+
+def test_get_event_database_path_reads_the_environment(configured_event_database_path: str) -> None:
+    assert get_event_database_path() == configured_event_database_path
+
+
+def test_build_event_store_reuses_one_store_per_database_path(event_database_path: str) -> None:
+    assert build_event_store(event_database_path) is build_event_store(event_database_path)
+
+
+def test_get_ingestion_event_store_opens_the_database_at_the_given_path(event_database_path: str) -> None:
+    assert isinstance(get_ingestion_event_store(event_database_path), SqliteEventStore)
+    assert Path(event_database_path).exists()
+
+
+def test_post_events_keeps_accepted_events_in_the_configured_database(
+        api_client: TestClient, authorized_headers: dict[str, str], configured_event_database_path: str,
+        valid_process_exec_event: JsonObject) -> None:
+    api_client.post("/v1/events", json={"events": [valid_process_exec_event]}, headers=authorized_headers)
+
+    reopened_event_store: SqliteEventStore = SqliteEventStore(configured_event_database_path)
+    assert reopened_event_store.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == [valid_process_exec_event]
+    reopened_event_store.close()
 
 
 def test_get_splunk_hec_settings_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
