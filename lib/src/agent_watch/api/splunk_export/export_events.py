@@ -11,6 +11,7 @@ from agent_watch.api.splunk_export.models import (
 
 MAXIMUM_EVENTS_PER_HEC_REQUEST: int = 100
 MAXIMUM_BYTES_PER_HEC_REQUEST: int = 512_000
+MAXIMUM_EVENTS_PER_EXPORT_PASS: int = 1000
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -107,23 +108,25 @@ def apply_hec_event_batches(hec_event_batches: list[list[JsonObject]], hec_event
         export_progress.sent_event_count += len(hec_event_batch)
 
 
-def requeue_unsent_events(event_store: EventStore, unexported_events: list[JsonObject],
-                          handled_event_count: int) -> int:
-    unsent_events: list[JsonObject] = unexported_events[handled_event_count:]
-    if unsent_events:
-        event_store.requeue_unexported_events(unsent_events)
-        logger.error("%d event(s) were not exported to Splunk and are kept for the next export", len(unsent_events))
-    return len(unsent_events)
+def mark_handled_events_exported(event_store: EventStore, unexported_events: list[JsonObject],
+                                 handled_event_count: int) -> int:
+    handled_events: list[JsonObject] = unexported_events[:handled_event_count]
+    if handled_events:
+        event_store.mark_events_exported([handled_event["event_id"] for handled_event in handled_events])
+    unsent_event_count: int = len(unexported_events) - len(handled_events)
+    if unsent_event_count:
+        logger.error("%d event(s) were not exported to Splunk and are kept for the next export", unsent_event_count)
+    return unsent_event_count
 
 
 def export_unexported_events(
         event_store: EventStore, hec_event_sender: HecEventSender, index: str | None) -> ExportResult:
-    unexported_events: list[JsonObject] = event_store.pop_unexported_events()
+    unexported_events: list[JsonObject] = event_store.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS)
     export_progress: HecExportProgress = HecExportProgress()
     try:
         apply_hec_event_batches(plan_hec_event_batches(unexported_events, index), hec_event_sender, export_progress)
     finally:
-        unsent_event_count: int = requeue_unsent_events(
+        unsent_event_count: int = mark_handled_events_exported(
             event_store, unexported_events, export_progress.sent_event_count + export_progress.dropped_event_count)
     if export_progress.sent_event_count and not unsent_event_count:
         logger.info("Exported %d event(s) to Splunk", export_progress.sent_event_count)

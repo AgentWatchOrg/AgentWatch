@@ -96,7 +96,8 @@ class StoreFeedingHecEventSender:
     def send_hec_events(self, hec_events: list[JsonObject]) -> None:
         self.sent_batches.append(hec_events)
         if self._event_accepted_during_export is not None:
-            self._event_store.add(self._event_accepted_during_export["event_id"], self._event_accepted_during_export)
+            self._event_store.add_events(
+                [(self._event_accepted_during_export["event_id"], self._event_accepted_during_export)])
             self._event_accepted_during_export = None
 
     def sent_events(self) -> list[JsonObject]:

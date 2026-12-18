@@ -9,32 +9,32 @@ class EventStore(Protocol):
 
     def contains(self, event_id: str) -> bool: ...
 
-    def add(self, event_id: str, event: JsonObject) -> None: ...
+    def add_events(self, identified_events: list[tuple[str, JsonObject]]) -> None: ...
 
-    def pop_unexported_events(self) -> list[JsonObject]: ...
+    def read_unexported_events(self, limit: int) -> list[JsonObject]: ...
 
-    def requeue_unexported_events(self, events: list[JsonObject]) -> None: ...
+    def mark_events_exported(self, event_ids: list[str]) -> None: ...
 
 
 class InMemoryEventStore:
     def __init__(self) -> None:
         self.lock: Lock = Lock()
         self._seen_event_ids: set[str] = set()
-        self._unexported_events: list[JsonObject] = []
+        self._unexported_events_by_id: dict[str, JsonObject] = {}
 
     def contains(self, event_id: str) -> bool:
         return event_id in self._seen_event_ids
 
-    def add(self, event_id: str, event: JsonObject) -> None:
-        self._seen_event_ids.add(event_id)
-        self._unexported_events.append(event)
+    def add_events(self, identified_events: list[tuple[str, JsonObject]]) -> None:
+        for event_id, event in identified_events:
+            self._seen_event_ids.add(event_id)
+            self._unexported_events_by_id[event_id] = event
 
-    def pop_unexported_events(self) -> list[JsonObject]:
+    def read_unexported_events(self, limit: int) -> list[JsonObject]:
         with self.lock:
-            unexported_events: list[JsonObject] = self._unexported_events
-            self._unexported_events = []
-            return unexported_events
+            return list(self._unexported_events_by_id.values())[:limit]
 
-    def requeue_unexported_events(self, events: list[JsonObject]) -> None:
+    def mark_events_exported(self, event_ids: list[str]) -> None:
         with self.lock:
-            self._unexported_events = events + self._unexported_events
+            for event_id in event_ids:
+                self._unexported_events_by_id.pop(event_id, None)

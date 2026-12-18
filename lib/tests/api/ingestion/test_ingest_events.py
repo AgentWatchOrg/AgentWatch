@@ -11,6 +11,7 @@ from agent_watch.api.ingestion.models import IngestionBatchResult, PlannedIngest
 from agent_watch.api.ingestion.schema_validator import SchemaValidator
 
 RENDEZVOUS_TIMEOUT_SECONDS: float = 0.2
+UNEXPORTED_EVENTS_READ_LIMIT: int = 10
 
 
 def wait_for_a_second_concurrent_caller(rendezvous: Barrier) -> None:
@@ -20,7 +21,7 @@ def wait_for_a_second_concurrent_caller(rendezvous: Barrier) -> None:
         pass
 
 
-# Makes contains() and add() each block until a second concurrent caller also reaches them, so
+# Makes contains() and add_events() each block until a second concurrent caller also reaches them, so
 # a missing lock around plan/apply reliably makes both callers see the event as new and both add
 # it, instead of leaving that outcome to how CPython happens to schedule two fast threads.
 @dataclass
@@ -37,15 +38,15 @@ class RendezvousingEventStore:
         wait_for_a_second_concurrent_caller(self.contains_rendezvous)
         return self.inner_event_store.contains(event_id)
 
-    def add(self, event_id: str, event: JsonObject) -> None:
+    def add_events(self, identified_events: list[tuple[str, JsonObject]]) -> None:
         wait_for_a_second_concurrent_caller(self.add_rendezvous)
-        self.inner_event_store.add(event_id, event)
+        self.inner_event_store.add_events(identified_events)
 
-    def pop_unexported_events(self) -> list[JsonObject]:
-        return self.inner_event_store.pop_unexported_events()
+    def read_unexported_events(self, limit: int) -> list[JsonObject]:
+        return self.inner_event_store.read_unexported_events(limit)
 
-    def requeue_unexported_events(self, events: list[JsonObject]) -> None:
-        self.inner_event_store.requeue_unexported_events(events)
+    def mark_events_exported(self, event_ids: list[str]) -> None:
+        self.inner_event_store.mark_events_exported(event_ids)
 
 
 def test_extract_event_id_returns_the_event_id_of_a_well_formed_event(valid_process_exec_event: JsonObject) -> None:
@@ -99,7 +100,7 @@ def test_plan_event_batch_ingestion_rejects_one_event_without_affecting_the_othe
 def test_plan_event_batch_ingestion_reports_an_event_already_in_the_store_as_duplicate(
         telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
         valid_process_exec_event: JsonObject) -> None:
-    event_store.add(valid_process_exec_event["event_id"], valid_process_exec_event)
+    event_store.add_events([(valid_process_exec_event["event_id"], valid_process_exec_event)])
 
     planned_ingestion: PlannedIngestion = plan_event_batch_ingestion(
         [valid_process_exec_event], telemetry_schema_validator, event_store)
@@ -127,13 +128,13 @@ def test_apply_event_batch_ingestion_adds_only_the_accepted_events_to_the_store(
 
     apply_event_batch_ingestion(planned_ingestion, event_store)
 
-    assert event_store.pop_unexported_events() == [valid_process_exec_event]
+    assert event_store.read_unexported_events(UNEXPORTED_EVENTS_READ_LIMIT) == [valid_process_exec_event]
 
 
 def test_ingest_event_batch_returns_counts_for_each_outcome(
         telemetry_schema_validator: SchemaValidator, event_store: InMemoryEventStore,
         valid_process_exec_event: JsonObject, invalid_missing_event_id_event: JsonObject) -> None:
-    event_store.add(valid_process_exec_event["event_id"], valid_process_exec_event)
+    event_store.add_events([(valid_process_exec_event["event_id"], valid_process_exec_event)])
 
     ingestion_result: IngestionBatchResult = ingest_event_batch(
         [valid_process_exec_event, invalid_missing_event_id_event], telemetry_schema_validator, event_store)
@@ -148,7 +149,7 @@ def test_ingest_event_batch_makes_newly_accepted_events_available_for_export(
         valid_process_exec_event: JsonObject) -> None:
     ingest_event_batch([valid_process_exec_event], telemetry_schema_validator, event_store)
 
-    assert event_store.pop_unexported_events() == [valid_process_exec_event]
+    assert event_store.read_unexported_events(UNEXPORTED_EVENTS_READ_LIMIT) == [valid_process_exec_event]
 
 
 def test_ingest_event_batch_exports_a_concurrently_replayed_event_exactly_once(
@@ -169,4 +170,4 @@ def test_ingest_event_batch_exports_a_concurrently_replayed_event_exactly_once(
     second_thread.join()
 
     assert sum(result.accepted_count for result in results) == 1
-    assert event_store.pop_unexported_events() == [valid_process_exec_event]
+    assert event_store.read_unexported_events(UNEXPORTED_EVENTS_READ_LIMIT) == [valid_process_exec_event]
