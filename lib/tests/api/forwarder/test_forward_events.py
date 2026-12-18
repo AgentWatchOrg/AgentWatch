@@ -18,6 +18,7 @@ from agent_watch.api.forwarder.models import (
 from agent_watch.api.github_client import JsonObject
 from agent_watch.api.ingestion.models import IngestionBatchResult
 from agent_watch.api.ingestion.schema_validator import SchemaValidator
+from agent_watch.api.splunk_export.export_events import MAXIMUM_EVENTS_PER_EXPORT_PASS
 
 @pytest.mark.parametrize("fixture_name", ["process-exec", "file-access", "network-connect"])
 def test_plan_event_forwarding_produces_the_expected_schema_valid_event(
@@ -113,7 +114,7 @@ def test_forward_tetragon_records_delivers_every_event_type_to_ingestion(
         tetragon_records, identity_assigner, event_buffer, ingestion_client, is_dry_run=False)
 
     assert (result.accepted_count, result.rejected_events, result.unsent_event_count) == (3, [], 0)
-    assert len(ingestion_application.event_store.pop_unexported_events()) == 3
+    assert len(ingestion_application.event_store.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS)) == 3
     resend_result: IngestionBatchResult = apply_event_forwarding(
         plan_event_forwarding(tetragon_records, EventIdentityAssigner()), event_buffer, ingestion_client)
     assert len(resend_result.duplicate_events) == 3

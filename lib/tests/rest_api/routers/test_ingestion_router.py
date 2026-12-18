@@ -13,7 +13,7 @@ from telemetry_fixture_paths import VALID_FIXTURE_DIRECTORY, load_json_object
 from agent_watch.api.github_client import JsonObject
 from agent_watch.api.ingestion.event_store import InMemoryEventStore
 from agent_watch.api.ingestion.models import MAXIMUM_EVENTS_PER_INGESTION_BATCH
-from agent_watch.api.splunk_export.export_events import SplunkExporter
+from agent_watch.api.splunk_export.export_events import MAXIMUM_EVENTS_PER_EXPORT_PASS, SplunkExporter
 from agent_watch.api.splunk_export.models import SplunkHecSettings
 from agent_watch.rest_api.application import application
 from agent_watch.rest_api.routers.ingestion_router import (
@@ -152,7 +152,7 @@ def test_post_events_makes_newly_accepted_events_available_for_export(
         valid_process_exec_event: JsonObject) -> None:
     api_client.post("/v1/events", json={"events": [valid_process_exec_event]}, headers=authorized_headers)
 
-    assert isolated_event_store.pop_unexported_events() == [valid_process_exec_event]
+    assert isolated_event_store.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == [valid_process_exec_event]
 
 
 @pytest.fixture
@@ -203,7 +203,7 @@ def test_post_events_exports_each_accepted_event_type_to_splunk(
     api_client.post("/v1/events", json={"events": events}, headers=authorized_headers)
 
     assert recording_splunk_export.sent_events() == events
-    assert isolated_event_store.pop_unexported_events() == []
+    assert isolated_event_store.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == []
 
 
 def test_post_events_does_not_export_rejected_or_duplicate_events(
@@ -232,7 +232,7 @@ def test_post_events_keeps_accepting_and_logs_an_error_when_splunk_is_unreachabl
     assert "Splunk export failed: Could not reach Splunk HEC" in caplog.text
     assert TEST_HEC_TOKEN not in caplog.text
     assert len(unreachable_splunk.sent_requests) == 1
-    assert isolated_event_store.pop_unexported_events() == [valid_process_exec_event]
+    assert isolated_event_store.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == [valid_process_exec_event]
 
 
 def test_post_events_retries_held_events_even_when_a_batch_has_only_duplicates(
@@ -254,7 +254,7 @@ def test_post_events_does_not_export_when_splunk_is_not_configured(
 
     api_client.post("/v1/events", json={"events": [valid_process_exec_event]}, headers=authorized_headers)
 
-    assert isolated_event_store.pop_unexported_events() == [valid_process_exec_event]
+    assert isolated_event_store.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == [valid_process_exec_event]
 
 
 def test_get_splunk_exporter_builds_an_exporter_only_when_splunk_is_configured(

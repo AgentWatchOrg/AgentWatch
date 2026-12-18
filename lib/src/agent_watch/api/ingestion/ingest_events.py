@@ -38,8 +38,7 @@ def plan_event_batch_ingestion(
 
 
 def apply_event_batch_ingestion(planned_ingestion: PlannedIngestion, event_store: EventStore) -> None:
-    for event_id, event in planned_ingestion.accepted_events:
-        event_store.add(event_id, event)
+    event_store.add_events(planned_ingestion.accepted_events)
 
 
 def ingest_event_batch(
