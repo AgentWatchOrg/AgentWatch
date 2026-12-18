@@ -8,7 +8,7 @@ from doubles.splunk_export_test_doubles import (
     StoreFeedingHecEventSender)
 
 from agent_watch.api.github_client import JsonObject
-from agent_watch.api.ingestion.event_store import InMemoryEventStore
+from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.api.splunk_export import export_events
 from agent_watch.api.splunk_export.export_events import (
     MAXIMUM_EVENTS_PER_EXPORT_PASS, SplunkExporter, apply_hec_event_batches, build_hec_event,
@@ -24,7 +24,7 @@ def accepted_events(valid_process_exec_event: JsonObject, valid_file_access_even
 
 @pytest.fixture
 def event_store_with_accepted_events(
-        event_store: InMemoryEventStore, accepted_events: list[JsonObject]) -> InMemoryEventStore:
+        event_store: SqliteEventStore, accepted_events: list[JsonObject]) -> SqliteEventStore:
     event_store.add_events([(accepted_event["event_id"], accepted_event) for accepted_event in accepted_events])
     return event_store
 
@@ -68,14 +68,14 @@ def splunk_exporter(recording_hec_event_sender: RecordingHecEventSender) -> Splu
 
 @pytest.fixture
 def event_store_with_one_process_exec_event(
-        event_store: InMemoryEventStore, valid_process_exec_event: JsonObject) -> InMemoryEventStore:
+        event_store: SqliteEventStore, valid_process_exec_event: JsonObject) -> SqliteEventStore:
     event_store.add_events([(valid_process_exec_event["event_id"], valid_process_exec_event)])
     return event_store
 
 
 @pytest.fixture
 def sender_accepting_a_file_access_event_mid_export(
-        event_store_with_one_process_exec_event: InMemoryEventStore,
+        event_store_with_one_process_exec_event: SqliteEventStore,
         valid_file_access_event: JsonObject) -> StoreFeedingHecEventSender:
     return StoreFeedingHecEventSender(event_store_with_one_process_exec_event, valid_file_access_event)
 
@@ -211,7 +211,7 @@ def test_split_in_half(event_ids: str, expected_halves: list[str],
 
 
 def test_mark_handled_events_exported_keeps_only_the_events_after_the_handled_ones(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject]) -> None:
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject]) -> None:
     unsent_event_count: int = mark_handled_events_exported(
         event_store_with_accepted_events, accepted_events, handled_event_count=1)
 
@@ -222,7 +222,7 @@ def test_mark_handled_events_exported_keeps_only_the_events_after_the_handled_on
 
 @pytest.mark.usefixtures("one_event_per_hec_request")
 def test_export_unexported_events_keeps_only_the_events_after_a_failed_request(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject],
         make_recording_hec_event_sender: RecordingHecEventSenderFactory) -> None:
     export_result: ExportResult = export_unexported_events(
         event_store_with_accepted_events, make_recording_hec_event_sender(frozenset({2})), index=None)
@@ -234,7 +234,7 @@ def test_export_unexported_events_keeps_only_the_events_after_a_failed_request(
 
 @pytest.mark.usefixtures("one_event_per_hec_request")
 def test_export_unexported_events_does_not_let_a_rejected_event_block_the_queue(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject],
         make_recording_hec_event_sender: RecordingHecEventSenderFactory,
         permanent_rejection: SplunkExportError) -> None:
     sender_rejecting_first_request: RecordingHecEventSender = make_recording_hec_event_sender(
@@ -250,7 +250,7 @@ def test_export_unexported_events_does_not_let_a_rejected_event_block_the_queue(
 
 @pytest.mark.usefixtures("one_event_per_hec_request")
 def test_export_unexported_events_keeps_unsent_events_when_an_unexpected_error_escapes(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject],
         make_recording_hec_event_sender: RecordingHecEventSenderFactory) -> None:
     sender_dropping_second_request: RecordingHecEventSender = make_recording_hec_event_sender(
         frozenset({2}), failure=http.client.RemoteDisconnected("Remote end closed connection without response"))
@@ -263,7 +263,7 @@ def test_export_unexported_events_keeps_unsent_events_when_an_unexpected_error_e
 
 
 def test_export_unexported_events_sends_every_accepted_event_once(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject],
         recording_hec_event_sender: RecordingHecEventSender) -> None:
     export_result: ExportResult = export_unexported_events(
         event_store_with_accepted_events, recording_hec_event_sender, index=None)
@@ -275,7 +275,7 @@ def test_export_unexported_events_sends_every_accepted_event_once(
 
 @pytest.mark.usefixtures("one_event_per_export_pass")
 def test_export_unexported_events_sends_at_most_one_pass_of_events(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject],
         recording_hec_event_sender: RecordingHecEventSender) -> None:
     export_result: ExportResult = export_unexported_events(
         event_store_with_accepted_events, recording_hec_event_sender, index=None)
@@ -286,7 +286,7 @@ def test_export_unexported_events_sends_at_most_one_pass_of_events(
 
 
 def test_export_unexported_events_keeps_events_and_logs_an_error_when_splunk_fails(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject],
         make_recording_hec_event_sender: RecordingHecEventSenderFactory,
         agent_watch_error_logs: pytest.LogCaptureFixture) -> None:
     export_result: ExportResult = export_unexported_events(
@@ -298,7 +298,7 @@ def test_export_unexported_events_keeps_events_and_logs_an_error_when_splunk_fai
 
 
 def test_export_unexported_events_sends_nothing_when_no_events_are_waiting(
-        event_store: InMemoryEventStore, recording_hec_event_sender: RecordingHecEventSender) -> None:
+        event_store: SqliteEventStore, recording_hec_event_sender: RecordingHecEventSender) -> None:
     export_result: ExportResult = export_unexported_events(event_store, recording_hec_event_sender, index=None)
 
     assert export_result == ExportResult(exported_event_count=0, dropped_event_count=0, failed_event_count=0)
@@ -306,7 +306,7 @@ def test_export_unexported_events_sends_nothing_when_no_events_are_waiting(
 
 
 def test_splunk_exporter_exports_the_waiting_events(
-        splunk_exporter: SplunkExporter, event_store_with_accepted_events: InMemoryEventStore,
+        splunk_exporter: SplunkExporter, event_store_with_accepted_events: SqliteEventStore,
         recording_hec_event_sender: RecordingHecEventSender, accepted_events: list[JsonObject]) -> None:
     export_result: ExportResult | None = splunk_exporter.export_waiting_events(event_store_with_accepted_events)
 
@@ -315,7 +315,7 @@ def test_splunk_exporter_exports_the_waiting_events(
 
 
 def test_splunk_exporter_skips_while_another_export_is_running(
-        splunk_exporter: SplunkExporter, event_store_with_accepted_events: InMemoryEventStore,
+        splunk_exporter: SplunkExporter, event_store_with_accepted_events: SqliteEventStore,
         recording_hec_event_sender: RecordingHecEventSender, accepted_events: list[JsonObject]) -> None:
     splunk_exporter._export_lock.acquire()
 
@@ -328,7 +328,7 @@ def test_splunk_exporter_skips_while_another_export_is_running(
 
 
 def test_splunk_exporter_allows_the_next_export_after_an_unexpected_error(
-        event_store_with_accepted_events: InMemoryEventStore,
+        event_store_with_accepted_events: SqliteEventStore,
         exporter_with_a_dropped_connection: SplunkExporter) -> None:
     with pytest.raises(http.client.RemoteDisconnected):
         exporter_with_a_dropped_connection.export_waiting_events(event_store_with_accepted_events)
@@ -337,7 +337,7 @@ def test_splunk_exporter_allows_the_next_export_after_an_unexpected_error(
 
 
 def test_splunk_exporter_also_exports_events_accepted_while_it_runs(
-        event_store_with_one_process_exec_event: InMemoryEventStore,
+        event_store_with_one_process_exec_event: SqliteEventStore,
         sender_accepting_a_file_access_event_mid_export: StoreFeedingHecEventSender,
         exporter_accepting_an_event_mid_export: SplunkExporter, valid_process_exec_event: JsonObject,
         valid_file_access_event: JsonObject) -> None:
@@ -352,7 +352,7 @@ def test_splunk_exporter_also_exports_events_accepted_while_it_runs(
 
 @pytest.mark.usefixtures("one_event_per_export_pass")
 def test_export_until_nothing_is_waiting_exports_every_pass(
-        splunk_exporter: SplunkExporter, event_store_with_accepted_events: InMemoryEventStore,
+        splunk_exporter: SplunkExporter, event_store_with_accepted_events: SqliteEventStore,
         recording_hec_event_sender: RecordingHecEventSender, accepted_events: list[JsonObject]) -> None:
     export_result: ExportResult = splunk_exporter.export_until_nothing_is_waiting(event_store_with_accepted_events)
 
@@ -361,7 +361,7 @@ def test_export_until_nothing_is_waiting_exports_every_pass(
 
 
 def test_export_until_nothing_is_waiting_stops_at_the_first_failure(
-        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        event_store_with_accepted_events: SqliteEventStore, accepted_events: list[JsonObject],
         sender_failing_first_request: RecordingHecEventSender, exporter_failing_first_request: SplunkExporter) -> None:
     export_result: ExportResult = exporter_failing_first_request.export_until_nothing_is_waiting(
         event_store_with_accepted_events)

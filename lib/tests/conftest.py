@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Iterator
 
 import pytest
 from doubles.github_test_doubles import ScriptedGitHubClient
@@ -8,7 +9,7 @@ from doubles.pull_request_review_test_doubles import ExistingReviewThreadFactory
 from telemetry_fixture_paths import INVALID_FIXTURE_DIRECTORY, VALID_FIXTURE_DIRECTORY, load_json_object
 
 from agent_watch.api.github_client import JsonObject
-from agent_watch.api.ingestion.event_store import InMemoryEventStore
+from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.api.ingestion.schema_validator import SchemaValidator, load_telemetry_schema_validator
 from agent_watch.api.project_board.models import OpenIssue, ProjectBoard, ProjectItem, SprintWeek
 from agent_watch.api.pull_request_review.models import (
@@ -108,8 +109,10 @@ def telemetry_schema_validator() -> SchemaValidator:
 
 
 @pytest.fixture
-def event_store() -> InMemoryEventStore:
-    return InMemoryEventStore()
+def event_store() -> Iterator[SqliteEventStore]:
+    in_memory_event_store: SqliteEventStore = SqliteEventStore(":memory:")
+    yield in_memory_event_store
+    in_memory_event_store.close()
 
 
 @pytest.fixture
@@ -120,6 +123,11 @@ def valid_process_exec_event() -> JsonObject:
 @pytest.fixture
 def valid_file_access_event() -> JsonObject:
     return load_json_object(VALID_FIXTURE_DIRECTORY / "file-access.json")
+
+
+@pytest.fixture
+def valid_network_connect_event() -> JsonObject:
+    return load_json_object(VALID_FIXTURE_DIRECTORY / "network-connect.json")
 
 
 @pytest.fixture
