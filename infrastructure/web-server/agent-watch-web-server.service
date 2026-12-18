@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 User=agentwatch
+StateDirectory=agent-watch
+Environment=AGENT_WATCH_EVENT_DATABASE_PATH=/var/lib/agent-watch/events.sqlite3
 EnvironmentFile=-/etc/agent-watch/rest-api.env
 ExecStart=/opt/agent-watch-virtual-environment/bin/uvicorn agent_watch.rest_api.application:application --host 0.0.0.0 --port 80
 AmbientCapabilities=CAP_NET_BIND_SERVICE

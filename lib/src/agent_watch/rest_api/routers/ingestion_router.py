@@ -14,10 +14,9 @@ from agent_watch.api.splunk_export.export_events import SplunkExporter
 from agent_watch.api.splunk_export.models import SplunkHecSettings
 from agent_watch.api.splunk_export.splunk_hec_client import SplunkHecClient
 from agent_watch.rest_api.settings import (
-    INGESTION_API_KEY_ENVIRONMENT_VARIABLE, load_ingestion_api_key, load_splunk_hec_settings)
+    INGESTION_API_KEY_ENVIRONMENT_VARIABLE, load_event_database_path, load_ingestion_api_key, load_splunk_hec_settings)
 
 ingestion_router: APIRouter = APIRouter(tags=["ingestion"])
-shared_ingestion_event_store: SqliteEventStore = SqliteEventStore(":memory:")
 
 
 @dataclass(frozen=True)
@@ -35,8 +34,17 @@ def require_ingestion_api_key(x_api_key: str = Header(default="")) -> None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key.")
 
 
-def get_ingestion_event_store() -> EventStore:
-    return shared_ingestion_event_store
+def get_event_database_path() -> str:
+    return load_event_database_path()
+
+
+@lru_cache(maxsize=1)
+def build_event_store(database_path: str) -> SqliteEventStore:
+    return SqliteEventStore(database_path)
+
+
+def get_ingestion_event_store(database_path: str = Depends(get_event_database_path)) -> EventStore:
+    return build_event_store(database_path)
 
 
 def get_telemetry_schema_validator() -> EventValidator:

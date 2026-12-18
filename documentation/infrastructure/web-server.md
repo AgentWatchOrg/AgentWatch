@@ -10,7 +10,20 @@ FastAPI app in `lib/src/agent_watch/rest_api/` (package `agent_watch.rest_api`, 
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/health` | `{"status": "ok"}` |
-| POST | `/v1/events` | `IngestionBatchResult`: how many of the batch's events were accepted, rejected (with a reason), or were duplicates of an already-accepted event. Requires an `X-Api-Key` header matching `AGENT_WATCH_INGESTION_API_KEY`. At most 1000 events per batch. Accepted events are held only in memory until they are [exported to Splunk](splunk.md#export-agentwatch-telemetry); **they do not survive a restart**. |
+| POST | `/v1/events` | `IngestionBatchResult`: how many of the batch's events were accepted, rejected (with a reason), or were duplicates of an already-accepted event. Requires an `X-Api-Key` header matching `AGENT_WATCH_INGESTION_API_KEY`. At most 1000 events per batch. Accepted events are committed to the [event store](#event-store) before the response and [exported to Splunk](splunk.md#export-agentwatch-telemetry) afterwards. |
+
+## Event store
+Accepted events are kept in SQLite. One row per event: the whole event as JSON, plus `event_id`, `timestamp`, `host`, `session_id` (null when attribution is unknown), `received_at`, and `exported_at` (null until Splunk accepts it). Exported events stay in the store; nothing deletes old events yet.
+
+| Variable | Purpose |
+|---|---|
+| `AGENT_WATCH_EVENT_DATABASE_PATH` | SQLite file. When unset, events are kept in memory and lost on restart. The deployed server sets `/var/lib/agent-watch/events.sqlite3` in its systemd unit. |
+
+Inspect it on the server through SSM Session Manager:
+```bash
+sudo sqlite3 /var/lib/agent-watch/events.sqlite3 \
+  "SELECT count(*), count(exported_at) FROM events"
+```
 
 ## Secrets
 The server's secrets live only in GitHub repository secrets. Never set them in AWS by hand.
