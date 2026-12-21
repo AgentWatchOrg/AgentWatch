@@ -11,8 +11,9 @@ from agent_watch.api.github_client import JsonObject
 from agent_watch.api.ingestion.event_store import InMemoryEventStore
 from agent_watch.api.splunk_export import export_events
 from agent_watch.api.splunk_export.export_events import (
-    SplunkExporter, apply_hec_event_batches, build_hec_event, epoch_seconds_from_timestamp, export_unexported_events,
-    plan_hec_event_batches, requeue_unsent_events, split_in_half)
+    MAXIMUM_EVENTS_PER_EXPORT_PASS, SplunkExporter, apply_hec_event_batches, build_hec_event,
+    epoch_seconds_from_timestamp, export_unexported_events, mark_handled_events_exported, plan_hec_event_batches,
+    split_in_half)
 from agent_watch.api.splunk_export.models import ExportResult, HecExportProgress, SplunkExportError
 
 
@@ -24,8 +25,7 @@ def accepted_events(valid_process_exec_event: JsonObject, valid_file_access_even
 @pytest.fixture
 def event_store_with_accepted_events(
         event_store: InMemoryEventStore, accepted_events: list[JsonObject]) -> InMemoryEventStore:
-    for accepted_event in accepted_events:
-        event_store.add(accepted_event["event_id"], accepted_event)
+    event_store.add_events([(accepted_event["event_id"], accepted_event) for accepted_event in accepted_events])
     return event_store
 
 
@@ -69,7 +69,7 @@ def splunk_exporter(recording_hec_event_sender: RecordingHecEventSender) -> Splu
 @pytest.fixture
 def event_store_with_one_process_exec_event(
         event_store: InMemoryEventStore, valid_process_exec_event: JsonObject) -> InMemoryEventStore:
-    event_store.add(valid_process_exec_event["event_id"], valid_process_exec_event)
+    event_store.add_events([(valid_process_exec_event["event_id"], valid_process_exec_event)])
     return event_store
 
 
@@ -108,6 +108,11 @@ def exporter_failing_first_request(sender_failing_first_request: RecordingHecEve
 @pytest.fixture
 def one_event_per_hec_request(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(export_events, "MAXIMUM_EVENTS_PER_HEC_REQUEST", 1)
+
+
+@pytest.fixture
+def one_event_per_export_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(export_events, "MAXIMUM_EVENTS_PER_EXPORT_PASS", 1)
 
 
 @pytest.fixture
@@ -205,12 +210,14 @@ def test_split_in_half(event_ids: str, expected_halves: list[str],
     assert halves == [make_hec_event_batch(expected_half) for expected_half in expected_halves]
 
 
-def test_requeue_unsent_events_puts_back_only_the_events_after_the_handled_ones(
-        event_store: InMemoryEventStore, accepted_events: list[JsonObject]) -> None:
-    unsent_event_count: int = requeue_unsent_events(event_store, accepted_events, handled_event_count=1)
+def test_mark_handled_events_exported_keeps_only_the_events_after_the_handled_ones(
+        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject]) -> None:
+    unsent_event_count: int = mark_handled_events_exported(
+        event_store_with_accepted_events, accepted_events, handled_event_count=1)
 
     assert unsent_event_count == 1
-    assert event_store.pop_unexported_events() == accepted_events[1:]
+    assert event_store_with_accepted_events.read_unexported_events(
+        MAXIMUM_EVENTS_PER_EXPORT_PASS) == accepted_events[1:]
 
 
 @pytest.mark.usefixtures("one_event_per_hec_request")
@@ -221,7 +228,8 @@ def test_export_unexported_events_keeps_only_the_events_after_a_failed_request(
         event_store_with_accepted_events, make_recording_hec_event_sender(frozenset({2})), index=None)
 
     assert export_result == ExportResult(exported_event_count=1, dropped_event_count=0, failed_event_count=1)
-    assert event_store_with_accepted_events.pop_unexported_events() == accepted_events[1:]
+    assert event_store_with_accepted_events.read_unexported_events(
+        MAXIMUM_EVENTS_PER_EXPORT_PASS) == accepted_events[1:]
 
 
 @pytest.mark.usefixtures("one_event_per_hec_request")
@@ -237,7 +245,7 @@ def test_export_unexported_events_does_not_let_a_rejected_event_block_the_queue(
 
     assert export_result == ExportResult(exported_event_count=1, dropped_event_count=1, failed_event_count=0)
     assert sender_rejecting_first_request.sent_events() == accepted_events[1:]
-    assert event_store_with_accepted_events.pop_unexported_events() == []
+    assert event_store_with_accepted_events.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == []
 
 
 @pytest.mark.usefixtures("one_event_per_hec_request")
@@ -250,7 +258,8 @@ def test_export_unexported_events_keeps_unsent_events_when_an_unexpected_error_e
     with pytest.raises(http.client.RemoteDisconnected):
         export_unexported_events(event_store_with_accepted_events, sender_dropping_second_request, index=None)
 
-    assert event_store_with_accepted_events.pop_unexported_events() == accepted_events[1:]
+    assert event_store_with_accepted_events.read_unexported_events(
+        MAXIMUM_EVENTS_PER_EXPORT_PASS) == accepted_events[1:]
 
 
 def test_export_unexported_events_sends_every_accepted_event_once(
@@ -261,7 +270,19 @@ def test_export_unexported_events_sends_every_accepted_event_once(
 
     assert export_result == ExportResult(exported_event_count=2, dropped_event_count=0, failed_event_count=0)
     assert recording_hec_event_sender.sent_events() == accepted_events
-    assert event_store_with_accepted_events.pop_unexported_events() == []
+    assert event_store_with_accepted_events.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == []
+
+
+@pytest.mark.usefixtures("one_event_per_export_pass")
+def test_export_unexported_events_sends_at_most_one_pass_of_events(
+        event_store_with_accepted_events: InMemoryEventStore, accepted_events: list[JsonObject],
+        recording_hec_event_sender: RecordingHecEventSender) -> None:
+    export_result: ExportResult = export_unexported_events(
+        event_store_with_accepted_events, recording_hec_event_sender, index=None)
+
+    assert export_result == ExportResult(exported_event_count=1, dropped_event_count=0, failed_event_count=0)
+    assert event_store_with_accepted_events.read_unexported_events(
+        MAXIMUM_EVENTS_PER_EXPORT_PASS) == accepted_events[1:]
 
 
 def test_export_unexported_events_keeps_events_and_logs_an_error_when_splunk_fails(
@@ -273,7 +294,7 @@ def test_export_unexported_events_keeps_events_and_logs_an_error_when_splunk_fai
 
     assert export_result == ExportResult(exported_event_count=0, dropped_event_count=0, failed_event_count=2)
     assert "Splunk export failed: Could not reach Splunk HEC" in agent_watch_error_logs.text
-    assert event_store_with_accepted_events.pop_unexported_events() == accepted_events
+    assert event_store_with_accepted_events.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == accepted_events
 
 
 def test_export_unexported_events_sends_nothing_when_no_events_are_waiting(
@@ -303,7 +324,7 @@ def test_splunk_exporter_skips_while_another_export_is_running(
     splunk_exporter._export_lock.release()
     assert export_result is None
     assert recording_hec_event_sender.sent_batches == []
-    assert event_store_with_accepted_events.pop_unexported_events() == accepted_events
+    assert event_store_with_accepted_events.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == accepted_events
 
 
 def test_splunk_exporter_allows_the_next_export_after_an_unexpected_error(
@@ -326,7 +347,17 @@ def test_splunk_exporter_also_exports_events_accepted_while_it_runs(
     assert export_result == ExportResult(exported_event_count=2, dropped_event_count=0, failed_event_count=0)
     assert sender_accepting_a_file_access_event_mid_export.sent_events() == [
         valid_process_exec_event, valid_file_access_event]
-    assert event_store_with_one_process_exec_event.pop_unexported_events() == []
+    assert event_store_with_one_process_exec_event.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == []
+
+
+@pytest.mark.usefixtures("one_event_per_export_pass")
+def test_export_until_nothing_is_waiting_exports_every_pass(
+        splunk_exporter: SplunkExporter, event_store_with_accepted_events: InMemoryEventStore,
+        recording_hec_event_sender: RecordingHecEventSender, accepted_events: list[JsonObject]) -> None:
+    export_result: ExportResult = splunk_exporter.export_until_nothing_is_waiting(event_store_with_accepted_events)
+
+    assert export_result == ExportResult(exported_event_count=2, dropped_event_count=0, failed_event_count=0)
+    assert recording_hec_event_sender.sent_events() == accepted_events
 
 
 def test_export_until_nothing_is_waiting_stops_at_the_first_failure(
@@ -337,4 +368,4 @@ def test_export_until_nothing_is_waiting_stops_at_the_first_failure(
 
     assert export_result == ExportResult(exported_event_count=0, dropped_event_count=0, failed_event_count=2)
     assert sender_failing_first_request.sent_batches == []
-    assert event_store_with_accepted_events.pop_unexported_events() == accepted_events
+    assert event_store_with_accepted_events.read_unexported_events(MAXIMUM_EVENTS_PER_EXPORT_PASS) == accepted_events
