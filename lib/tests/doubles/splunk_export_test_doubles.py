@@ -8,7 +8,7 @@ from types import TracebackType
 from typing import Protocol
 
 from agent_watch.api.github_client import JsonObject
-from agent_watch.api.ingestion.event_store import InMemoryEventStore
+from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.api.splunk_export.models import SplunkExportError, SplunkHecSettings
 
 TEST_HEC_TOKEN: str = "test-hec-token-do-not-log"
@@ -88,9 +88,9 @@ class EventRejectingHecEventSender:
 
 
 class StoreFeedingHecEventSender:
-    def __init__(self, event_store: InMemoryEventStore, event_accepted_during_export: JsonObject) -> None:
+    def __init__(self, event_store: SqliteEventStore, event_accepted_during_export: JsonObject) -> None:
         self.sent_batches: list[list[JsonObject]] = []
-        self._event_store: InMemoryEventStore = event_store
+        self._event_store: SqliteEventStore = event_store
         self._event_accepted_during_export: JsonObject | None = event_accepted_during_export
 
     def send_hec_events(self, hec_events: list[JsonObject]) -> None:

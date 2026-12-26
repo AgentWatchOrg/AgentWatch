@@ -8,10 +8,8 @@ from doubles.splunk_export_test_doubles import TEST_HEC_TOKEN, RecordingHecEvent
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from telemetry_fixture_paths import VALID_FIXTURE_DIRECTORY, load_json_object
-
 from agent_watch.api.github_client import JsonObject
-from agent_watch.api.ingestion.event_store import InMemoryEventStore
+from agent_watch.api.ingestion.event_store import SqliteEventStore
 from agent_watch.api.ingestion.models import MAXIMUM_EVENTS_PER_INGESTION_BATCH
 from agent_watch.api.splunk_export.export_events import MAXIMUM_EVENTS_PER_EXPORT_PASS, SplunkExporter
 from agent_watch.api.splunk_export.models import SplunkHecSettings
@@ -42,7 +40,7 @@ def wrong_api_key_headers(configured_api_key: str) -> dict[str, str]:
 
 
 @pytest.fixture
-def isolated_event_store(event_store: InMemoryEventStore) -> Iterator[InMemoryEventStore]:
+def isolated_event_store(event_store: SqliteEventStore) -> Iterator[SqliteEventStore]:
     application.dependency_overrides[get_ingestion_event_store] = lambda: event_store
     yield event_store
     del application.dependency_overrides[get_ingestion_event_store]
@@ -97,7 +95,7 @@ def test_post_events_rejects_a_batch_larger_than_the_maximum(
 
 
 def test_post_events_accepts_a_mixed_batch_and_reports_each_outcome(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject, invalid_missing_event_id_event: JsonObject) -> None:
     response: Response = api_client.post(
         "/v1/events", json={"events": [valid_process_exec_event, invalid_missing_event_id_event]},
@@ -111,7 +109,7 @@ def test_post_events_accepts_a_mixed_batch_and_reports_each_outcome(
 
 
 def test_post_events_accepts_a_batch_mixing_a_valid_event_with_a_non_object_item(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject) -> None:
     response: Response = api_client.post(
         "/v1/events", json={"events": [valid_process_exec_event, "not-an-object"]}, headers=authorized_headers)
@@ -123,7 +121,7 @@ def test_post_events_accepts_a_batch_mixing_a_valid_event_with_a_non_object_item
 
 
 def test_post_events_reports_a_replayed_event_as_a_duplicate(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject) -> None:
     api_client.post("/v1/events", json={"events": [valid_process_exec_event]}, headers=authorized_headers)
 
@@ -136,7 +134,7 @@ def test_post_events_reports_a_replayed_event_as_a_duplicate(
 
 
 def test_post_events_continues_to_accept_valid_traffic_after_a_malformed_request(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         invalid_missing_event_id_event: JsonObject, valid_process_exec_event: JsonObject) -> None:
     api_client.post("/v1/events", json={"events": [invalid_missing_event_id_event]}, headers=authorized_headers)
 
@@ -148,7 +146,7 @@ def test_post_events_continues_to_accept_valid_traffic_after_a_malformed_request
 
 
 def test_post_events_makes_newly_accepted_events_available_for_export(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         valid_process_exec_event: JsonObject) -> None:
     api_client.post("/v1/events", json={"events": [valid_process_exec_event]}, headers=authorized_headers)
 
@@ -189,13 +187,8 @@ def splunk_export_failing_once() -> Iterator[RecordingHecEventSender]:
     del application.dependency_overrides[get_splunk_exporter]
 
 
-@pytest.fixture
-def valid_network_connect_event() -> JsonObject:
-    return load_json_object(VALID_FIXTURE_DIRECTORY / "network-connect.json")
-
-
 def test_post_events_exports_each_accepted_event_type_to_splunk(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         recording_splunk_export: RecordingHecEventSender, valid_process_exec_event: JsonObject,
         valid_file_access_event: JsonObject, valid_network_connect_event: JsonObject) -> None:
     events: list[JsonObject] = [valid_process_exec_event, valid_file_access_event, valid_network_connect_event]
@@ -207,7 +200,7 @@ def test_post_events_exports_each_accepted_event_type_to_splunk(
 
 
 def test_post_events_does_not_export_rejected_or_duplicate_events(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         recording_splunk_export: RecordingHecEventSender, valid_process_exec_event: JsonObject,
         valid_file_access_event: JsonObject, invalid_missing_event_id_event: JsonObject) -> None:
     api_client.post("/v1/events", json={"events": [valid_process_exec_event]}, headers=authorized_headers)
@@ -219,7 +212,7 @@ def test_post_events_does_not_export_rejected_or_duplicate_events(
 
 
 def test_post_events_keeps_accepting_and_logs_an_error_when_splunk_is_unreachable(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         unreachable_splunk: ScriptedHecUrlopen, valid_process_exec_event: JsonObject,
         caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(logging.getLogger("agent_watch"), "propagate", True)
@@ -236,7 +229,7 @@ def test_post_events_keeps_accepting_and_logs_an_error_when_splunk_is_unreachabl
 
 
 def test_post_events_retries_held_events_even_when_a_batch_has_only_duplicates(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         splunk_export_failing_once: RecordingHecEventSender, valid_process_exec_event: JsonObject) -> None:
     api_client.post("/v1/events", json={"events": [valid_process_exec_event]}, headers=authorized_headers)
 
@@ -248,7 +241,7 @@ def test_post_events_retries_held_events_even_when_a_batch_has_only_duplicates(
 
 
 def test_post_events_does_not_export_when_splunk_is_not_configured(
-        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: InMemoryEventStore,
+        api_client: TestClient, authorized_headers: dict[str, str], isolated_event_store: SqliteEventStore,
         monkeypatch: pytest.MonkeyPatch, valid_process_exec_event: JsonObject) -> None:
     monkeypatch.delenv(SPLUNK_HEC_URL_ENVIRONMENT_VARIABLE, raising=False)
 
